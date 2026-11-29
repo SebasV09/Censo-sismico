@@ -71,7 +71,7 @@ def login():
             flash(f"Sesión iniciada correctamente como rol '{usuario}'.", "success")
             return redirect(url_for("index"))
         except Error:
-            flash("Credenciales inválidas en PostgreSQL o usuario sin permiso de conexión.", "danger")
+            flash("Usuario o contraseña incorrectos.", "danger")
     return render_template("login.html")
 
 

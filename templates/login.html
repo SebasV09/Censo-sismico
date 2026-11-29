@@ -14,7 +14,6 @@
             <div class="card shadow">
                 <div class="card-header bg-dark text-white text-center py-3">
                     <h5 class="mb-0">Sistema Censo Sísmico</h5>
-                    <small class="text-secondary">Autenticación directa con roles PostgreSQL</small>
                 </div>
                 <div class="card-body p-4">
                     {% with mensajes = get_flashed_messages(with_categories=true) %}
@@ -25,24 +24,24 @@
 
                     <form method="POST">
                         <div class="mb-3">
-                            <label class="form-label">Usuario (Rol PostgreSQL)</label>
+                            <label class="form-label">Usuario</label>
                             <input type="text" name="usuario" class="form-control" placeholder="ej. censador_campo" required autofocus>
                         </div>
                         <div class="mb-3">
                             <label class="form-label">Contraseña</label>
                             <input type="password" name="clave" class="form-control" required>
                         </div>
-                        <button type="submit" class="btn btn-primary w-100">Conectar a PostgreSQL</button>
+                        <button type="submit" class="btn btn-primary w-100">Iniciar Sesión</button>
                     </form>
 
                     <hr>
-                    <p class="small text-muted mb-1 fw-bold">Roles configurados para prueba:</p>
+                    <p class="small text-muted mb-1 fw-bold">Roles permitidos:</p>
                     <ul class="small text-muted mb-0 ps-3">
                         <li><code>admin_censo</code> — Administrador total</li>
                         <li><code>censador_campo</code> — Personas, viviendas y hogares</li>
                         <li><code>evaluador_tecnico</code> — Reportes y dictámenes</li>
                         <li><code>coordinador_ayuda</code> — Albergues y necesidades</li>
-                        <li><code>auditor_consulta</code> — Solo vistas y bitácora</li>
+                        <li><code>auditor_consulta</code> — Solo vistas y historial</li>
                     </ul>
                 </div>
             </div>

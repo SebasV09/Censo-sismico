@@ -9,10 +9,10 @@
 <body class="bg-light">
 
 <nav class="navbar navbar-dark bg-dark px-4 mb-4">
-    <span class="navbar-brand fw-semibold">Sistema Censo Sísmico — PostgreSQL RBAC</span>
+    <span class="navbar-brand fw-semibold">Sistema Censo Sísmico</span>
     <div class="d-flex align-items-center gap-3 text-white">
         <span>Rol activo: <span class="badge bg-info text-dark fs-6">{{ usuario }}</span></span>
-        <a href="{{ url_for('logout') }}" class="btn btn-sm btn-outline-light">Cambiar de rol</a>
+        <a href="{{ url_for('logout') }}" class="btn btn-sm btn-outline-light">Cerrar Sesión</a>
     </div>
 </nav>
 
@@ -34,7 +34,7 @@
             <ul class="nav nav-tabs card-header-tabs" role="tablist">
                 <li class="nav-item">
                     <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tab-persona" type="button">
-                        1. Persona (Censador)
+                        1. Ingreso de datos (Censador)
                     </button>
                 </li>
                 <li class="nav-item">
@@ -49,12 +49,12 @@
                 </li>
                 <li class="nav-item">
                     <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-estadia" type="button">
-                        4. Albergue / Trigger Aforo (Coordinador)
+                        4. Albergue / Aforo (Coordinador)
                     </button>
                 </li>
                 <li class="nav-item">
                     <button class="nav-link text-danger" data-bs-toggle="tab" data-bs-target="#tab-borrado" type="button">
-                        5. Probar Trigger No-Borrado
+                        5. Borrar Reporte (Administrador)
                     </button>
                 </li>
             </ul>
@@ -83,7 +83,7 @@
                         <input type="text" name="apellidos" class="form-control form-control-sm" required>
                     </div>
                     <div class="col-md-2">
-                        <label class="form-label small">Fecha Nac.</label>
+                        <label class="form-label small">Fecha Nacimiento</label>
                         <input type="date" name="fecha_nac" class="form-control form-control-sm" required>
                     </div>
                     <div class="col-md-1">
@@ -107,15 +107,15 @@
                 <form action="{{ url_for('registrar_reporte') }}" method="POST" class="row g-2">
                     <div class="col-md-1">
                         <label class="form-label small">ID Evento</label>
-                        <input type="number" name="id_evento" value="2" class="form-control form-control-sm" required>
+                        <input type="number" name="id_evento" value="0" class="form-control form-control-sm" required>
                     </div>
                     <div class="col-md-1">
-                        <label class="form-label small">ID Muni</label>
-                        <input type="number" name="id_municipio" value="1" class="form-control form-control-sm" required>
+                        <label class="form-label small">ID Municipio</label>
+                        <input type="number" name="id_municipio" value="0" class="form-control form-control-sm" required>
                     </div>
                     <div class="col-md-1">
                         <label class="form-label small">ID Fuente</label>
-                        <input type="number" name="id_fuente" value="2" class="form-control form-control-sm" required>
+                        <input type="number" name="id_fuente" value="0" class="form-control form-control-sm" required>
                     </div>
                     <div class="col-md-2">
                         <label class="form-label small">ID Reporte Anterior (opcional)</label>
@@ -138,7 +138,7 @@
                         <input type="text" name="resumen" class="form-control form-control-sm" required>
                     </div>
                     <div class="col-12 mt-3">
-                        <button type="submit" class="btn btn-primary btn-sm">Registrar Reporte (Dispara Trigger 2 si corrige uno previo)</button>
+                        <button type="submit" class="btn btn-primary btn-sm">Registrar Reporte</button>
                     </div>
                 </form>
             </div>
@@ -148,7 +148,7 @@
                 <form action="{{ url_for('actualizar_necesidad') }}" method="POST" class="row g-2 align-items-end">
                     <div class="col-md-2">
                         <label class="form-label small">ID Necesidad</label>
-                        <input type="number" name="id_necesidad" value="2" class="form-control form-control-sm" required>
+                        <input type="number" name="id_necesidad" value="0" class="form-control form-control-sm" required>
                     </div>
                     <div class="col-md-3">
                         <label class="form-label small">Nuevo Estado</label>
@@ -167,19 +167,19 @@
                 <form action="{{ url_for('registrar_estadia') }}" method="POST" class="row g-2 align-items-end">
                     <div class="col-md-2">
                         <label class="form-label small">ID Evento</label>
-                        <input type="number" name="id_evento" value="2" class="form-control form-control-sm" required>
+                        <input type="number" name="id_evento" value="0" class="form-control form-control-sm" required>
                     </div>
                     <div class="col-md-2">
                         <label class="form-label small">ID Persona</label>
-                        <input type="number" name="id_persona" value="1" class="form-control form-control-sm" required>
+                        <input type="number" name="id_persona" value="0" class="form-control form-control-sm" required>
                     </div>
                     <div class="col-md-2">
                         <label class="form-label small">ID Alojamiento</label>
-                        <input type="number" name="id_alojamiento" value="1" class="form-control form-control-sm" required>
+                        <input type="number" name="id_alojamiento" value="0" class="form-control form-control-sm" required>
                     </div>
                     <div class="col-md-2">
                         <label class="form-label small">Fecha Ingreso</label>
-                        <input type="date" name="fecha_ingreso" value="2026-10-25" class="form-control form-control-sm" required>
+                        <input type="date" name="fecha_ingreso" value="AAAA-MM-DD" class="form-control form-control-sm" required>
                     </div>
                     <div class="col-md-2">
                         <label class="form-label small">Estado</label>
@@ -200,14 +200,14 @@
             <div class="tab-pane fade" id="tab-borrado">
                 <form action="{{ url_for('probar_borrado') }}" method="POST" class="row g-2 align-items-end">
                     <div class="col-md-3">
-                        <label class="form-label small">ID Reporte a intentar eliminar</label>
+                        <label class="form-label small">ID Reporte</label>
                         <input type="number" name="id_reporte" value="3" class="form-control form-control-sm" required>
                     </div>
                     <div class="col-md-4">
-                        <button type="submit" class="btn btn-danger btn-sm">Ejecutar DELETE en reporte_dano</button>
+                        <button type="submit" class="btn btn-danger btn-sm">Ejecutar</button>
                     </div>
                     <div class="col-12">
-                        <small class="text-muted">Con <code>admin_censo</code> verás el bloqueo del <strong>Trigger 1</strong>; con otros roles verás el bloqueo de <strong>RBAC</strong> antes de llegar al trigger.</small>
+                        <small class="text-muted">Con <code>admin_censo</code> no verás el bloqueo del <strong>Trigger 1</strong>; con otros roles verás el bloqueo de <strong>RBAC</strong> antes de llegar al trigger.</small>
                     </div>
                 </form>
             </div>
