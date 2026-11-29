@@ -2,7 +2,6 @@ import psycopg
 from psycopg import Error
 import os
 os.environ["PGCLIENTENCODING"] = "UTF8"
-import os
 from dotenv import load_dotenv
 
 load_dotenv() 
@@ -40,7 +39,7 @@ def registrar_persona(conn):
     sexo = input("Sexo (MASCULINO/FEMENINO): ").strip().upper()
     tel = input("Teléfono: ").strip()
     
-    # Corregido: La consulta SQL estaba cortada en "telefono_cont"
+  
     sql = """
         INSERT INTO persona (tipo_documento, numero_documento, nombres, apellidos, fecha_nacimiento, sexo, telefono_contacto)
         VALUES (%s, %s, %s, %s, %s, %s, %s)
@@ -74,9 +73,9 @@ def registrar_reporte_rectificacion(conn):
             if id_prev:
                 cur.execute("UPDATE reporte_dano SET estado_validacion = 'RECTIFICADO' WHERE id_reporte = %s;", (id_prev,))
             
-            # Corregido: La consulta SQL estaba cortada en "esta"
+           
             sql = """
-                INSERT INTO reporte_dano (id_evento, id_municipio, id_fuente, id_reporte_anterior, canal_recepcion, estado_validacion, resumen_hallazgos)
+                INSERT INTO reporte_dano (id_evento, id_municipio, id_fuente, id_reporte_anterior, canal_recepcion, estado_validacion, resumen_general)
                 VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id_reporte;
             """
             cur.execute(sql, (id_evento, id_muni, id_fuente, id_prev, canal, estado, resumen))
