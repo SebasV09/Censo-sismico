@@ -613,3 +613,438 @@ JOIN evento_sismico e ON na.id_evento = e.id_evento
 JOIN municipio m ON na.id_municipio = m.id_municipio
 LEFT JOIN intervencion_accion ia ON ia.id_necesidad = na.id_necesidad
 LEFT JOIN organizacion org ON ia.id_organizacion = org.id_organizacion;
+
+
+-- ============================================================================
+-- TABLA DE BITÁCORA Y TRIGGERS DE INTEGRIDAD / AUDITORÍA
+-- ============================================================================
+
+-- Tabla de auditoría automática (registra qué rol modificó o eliminó qué registro)
+CREATE TABLE IF NOT EXISTS auditoria_cambios (
+    id_auditoria SERIAL PRIMARY KEY,
+    tabla_afectada VARCHAR(60) NOT NULL,
+    operacion VARCHAR(10) NOT NULL,
+    id_registro INTEGER,
+    usuario_bd VARCHAR(60) NOT NULL,
+    fecha_hora TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    detalle TEXT
+);
+
+-- ----------------------------------------------------------------------------
+-- TRIGGER 1: Inmutabilidad (bloquea borrado físico excepto para admin_censo)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fn_bloquear_borrado_auditoria()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    -- Permite el borrado físico únicamente si el usuario activo es admin_censo
+    IF CURRENT_USER = 'admin_censo' OR pg_has_role(CURRENT_USER, 'admin_censo', 'member') THEN
+        RETURN OLD;
+    END IF;
+
+    RAISE EXCEPTION 'AUDITORÍA: No se permite el borrado físico en la tabla %. Solo el rol admin_censo está autorizado.',
+        TG_TABLE_NAME;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_no_borrar_reporte_dano ON reporte_dano;
+CREATE TRIGGER trg_no_borrar_reporte_dano
+BEFORE DELETE ON reporte_dano
+FOR EACH ROW EXECUTE FUNCTION fn_bloquear_borrado_auditoria();
+
+DROP TRIGGER IF EXISTS trg_no_borrar_eval_vivienda ON detalle_evaluacion_vivienda;
+CREATE TRIGGER trg_no_borrar_eval_vivienda
+BEFORE DELETE ON detalle_evaluacion_vivienda
+FOR EACH ROW EXECUTE FUNCTION fn_bloquear_borrado_auditoria();
+
+DROP TRIGGER IF EXISTS trg_no_borrar_eval_infra ON detalle_evaluacion_infraestructura;
+CREATE TRIGGER trg_no_borrar_eval_infra
+BEFORE DELETE ON detalle_evaluacion_infraestructura
+FOR EACH ROW EXECUTE FUNCTION fn_bloquear_borrado_auditoria();
+
+DROP TRIGGER IF EXISTS trg_no_borrar_evidencia ON evidencia_multimedia;
+CREATE TRIGGER trg_no_borrar_evidencia
+BEFORE DELETE ON evidencia_multimedia
+FOR EACH ROW EXECUTE FUNCTION fn_bloquear_borrado_auditoria();
+
+-- ----------------------------------------------------------------------------
+-- TRIGGER 2: Rectificación automática en cadena de reportes
+-- Marca el reporte anterior como RECTIFICADO y valida que sea del mismo evento
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fn_rectificar_reporte_anterior()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_evento_previo INTEGER;
+BEGIN
+    IF NEW.id_reporte_anterior IS NOT NULL THEN
+        SELECT id_evento INTO v_evento_previo
+        FROM reporte_dano
+        WHERE id_reporte = NEW.id_reporte_anterior;
+
+        IF v_evento_previo IS NULL THEN
+            RAISE EXCEPTION 'El reporte anterior #% no existe.', NEW.id_reporte_anterior;
+        END IF;
+
+        IF v_evento_previo <> NEW.id_evento THEN
+            RAISE EXCEPTION 'Inconsistencia: no se puede rectificar un reporte de otro evento sísmico.';
+        END IF;
+
+        UPDATE reporte_dano
+        SET estado_validacion = 'RECTIFICADO'
+        WHERE id_reporte = NEW.id_reporte_anterior
+          AND estado_validacion <> 'RECTIFICADO';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_rectificar_reporte_anterior ON reporte_dano;
+CREATE TRIGGER trg_rectificar_reporte_anterior
+BEFORE INSERT ON reporte_dano
+FOR EACH ROW EXECUTE FUNCTION fn_rectificar_reporte_anterior();
+
+-- ----------------------------------------------------------------------------
+-- TRIGGER 3: Consistencia Hogar - Evento - Vivienda - Habitación
+-- Evita cruzar una persona con un hogar de otro evento o habitación ajena
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fn_validar_consistencia_residencia()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_hogar_evento INTEGER;
+    v_hogar_vivienda INTEGER;
+    v_hab_vivienda INTEGER;
+BEGIN
+    SELECT id_evento, id_vivienda
+    INTO v_hogar_evento, v_hogar_vivienda
+    FROM hogar
+    WHERE id_hogar = NEW.id_hogar;
+
+    IF v_hogar_evento <> NEW.id_evento OR v_hogar_vivienda <> NEW.id_vivienda THEN
+        RAISE EXCEPTION 'Inconsistencia: el hogar #% pertenece al evento #% y vivienda #%.',
+            NEW.id_hogar, v_hogar_evento, v_hogar_vivienda;
+    END IF;
+
+    IF NEW.id_habitacion IS NOT NULL THEN
+        SELECT id_vivienda INTO v_hab_vivienda
+        FROM habitacion
+        WHERE id_habitacion = NEW.id_habitacion;
+
+        IF v_hab_vivienda <> NEW.id_vivienda THEN
+            RAISE EXCEPTION 'Inconsistencia: la habitación #% no pertenece a la vivienda #%.',
+                NEW.id_habitacion, NEW.id_vivienda;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_validar_consistencia_residencia ON residencia_persona_evento;
+CREATE TRIGGER trg_validar_consistencia_residencia
+BEFORE INSERT OR UPDATE ON residencia_persona_evento
+FOR EACH ROW EXECUTE FUNCTION fn_validar_consistencia_residencia();
+
+-- ----------------------------------------------------------------------------
+-- TRIGGER 4: Control de aforo y doble estadía activa en alojamientos temporales
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fn_validar_capacidad_alojamiento()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_capacidad INTEGER;
+    v_estado_op VARCHAR(20);
+    v_ocupacion_actual INTEGER;
+    v_estadias_persona INTEGER;
+BEGIN
+    IF NEW.estado_estadia = 'ACTIVA' THEN
+        SELECT COUNT(*) INTO v_estadias_persona
+        FROM estadia_alojamiento
+        WHERE id_evento = NEW.id_evento
+          AND id_persona = NEW.id_persona
+          AND estado_estadia = 'ACTIVA'
+          AND (TG_OP = 'INSERT' OR id_estadia <> NEW.id_estadia);
+
+        IF v_estadias_persona > 0 THEN
+            RAISE EXCEPTION 'La persona #% ya tiene una estadía ACTIVA en el evento #%.',
+                NEW.id_persona, NEW.id_evento;
+        END IF;
+
+        SELECT capacidad_personas, estado_operativo
+        INTO v_capacidad, v_estado_op
+        FROM alojamiento_temporal
+        WHERE id_alojamiento = NEW.id_alojamiento;
+
+        IF v_estado_op <> 'ABIERTO' THEN
+            RAISE EXCEPTION 'El alojamiento #% no está ABIERTO (estado actual: %).',
+                NEW.id_alojamiento, v_estado_op;
+        END IF;
+
+        SELECT COUNT(*) INTO v_ocupacion_actual
+        FROM estadia_alojamiento
+        WHERE id_alojamiento = NEW.id_alojamiento
+          AND estado_estadia = 'ACTIVA'
+          AND (TG_OP = 'INSERT' OR id_estadia <> NEW.id_estadia);
+
+        IF v_ocupacion_actual >= v_capacidad THEN
+            RAISE EXCEPTION 'Aforo completo: el alojamiento #% alcanzó su capacidad máxima (%).',
+                NEW.id_alojamiento, v_capacidad;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_validar_capacidad_alojamiento ON estadia_alojamiento;
+CREATE TRIGGER trg_validar_capacidad_alojamiento
+BEFORE INSERT OR UPDATE ON estadia_alojamiento
+FOR EACH ROW EXECUTE FUNCTION fn_validar_capacidad_alojamiento();
+
+-- ----------------------------------------------------------------------------
+-- TRIGGER 5: Sincronización automática de estado entre Intervención y Necesidad
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fn_sincronizar_estado_necesidad()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_no_completadas INTEGER;
+BEGIN
+    IF NEW.estado_ejecucion = 'EN_EJECUCION' THEN
+        UPDATE necesidad_atencion
+        SET estado_atencion = 'EN_PROCESO'
+        WHERE id_necesidad = NEW.id_necesidad
+          AND estado_atencion = 'PENDIENTE';
+    ELSIF NEW.estado_ejecucion = 'COMPLETADA' THEN
+        SELECT COUNT(*) INTO v_no_completadas
+        FROM intervencion_accion
+        WHERE id_necesidad = NEW.id_necesidad
+          AND estado_ejecucion <> 'COMPLETADA';
+
+        IF v_no_completadas = 0 THEN
+            UPDATE necesidad_atencion
+            SET estado_atencion = 'ATENDIDA'
+            WHERE id_necesidad = NEW.id_necesidad;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_sincronizar_estado_necesidad ON intervencion_accion;
+CREATE TRIGGER trg_sincronizar_estado_necesidad
+AFTER INSERT OR UPDATE ON intervencion_accion
+FOR EACH ROW EXECUTE FUNCTION fn_sincronizar_estado_necesidad();
+
+-- ----------------------------------------------------------------------------
+-- TRIGGER 6: Bitácora automática (SECURITY DEFINER + SESSION_USER)
+-- Audita INSERT, UPDATE y los DELETE autorizados a admin_censo
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fn_registrar_auditoria()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = censo_sismico, pg_temp
+AS $$
+DECLARE
+    v_pk_col TEXT := TG_ARGV[0];
+    v_datos JSONB;
+    v_id_reg INTEGER;
+BEGIN
+    v_datos := to_jsonb(COALESCE(NEW, OLD));
+    v_id_reg := NULLIF(v_datos ->> v_pk_col, '')::INTEGER;
+
+    INSERT INTO censo_sismico.auditoria_cambios (
+        tabla_afectada, operacion, id_registro, usuario_bd, detalle
+    ) VALUES (
+        TG_TABLE_NAME,
+        TG_OP,
+        v_id_reg,
+        SESSION_USER,
+        v_datos::TEXT
+    );
+
+    RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_auditoria_persona ON persona;
+CREATE TRIGGER trg_auditoria_persona
+AFTER INSERT OR UPDATE OR DELETE ON persona
+FOR EACH ROW EXECUTE FUNCTION fn_registrar_auditoria('id_persona');
+
+DROP TRIGGER IF EXISTS trg_auditoria_reporte_dano ON reporte_dano;
+CREATE TRIGGER trg_auditoria_reporte_dano
+AFTER INSERT OR UPDATE OR DELETE ON reporte_dano
+FOR EACH ROW EXECUTE FUNCTION fn_registrar_auditoria('id_reporte');
+
+DROP TRIGGER IF EXISTS trg_auditoria_necesidad ON necesidad_atencion;
+CREATE TRIGGER trg_auditoria_necesidad
+AFTER INSERT OR UPDATE OR DELETE ON necesidad_atencion
+FOR EACH ROW EXECUTE FUNCTION fn_registrar_auditoria('id_necesidad');
+
+DROP TRIGGER IF EXISTS trg_auditoria_estadia ON estadia_alojamiento;
+CREATE TRIGGER trg_auditoria_estadia
+AFTER INSERT OR UPDATE OR DELETE ON estadia_alojamiento
+FOR EACH ROW EXECUTE FUNCTION fn_registrar_auditoria('id_estadia');
+
+
+-- ============================================================================
+-- PARTE 4: CREACIÓN DE ROLES DE LOGIN Y MATRIZ DE PERMISOS (RBAC)
+-- ============================================================================
+
+DO $$
+BEGIN
+    -- 1. Administrador
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'admin_censo') THEN
+        CREATE ROLE admin_censo LOGIN PASSWORD 'AdminCenso2026!';
+    END IF;
+
+    -- 2. Rol operativo 1: Censador de campo
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'censador_campo') THEN
+        CREATE ROLE censador_campo LOGIN PASSWORD 'Censador2026!';
+    END IF;
+
+    -- 3. Rol operativo 2: Evaluador técnico (ingeniería)
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'evaluador_tecnico') THEN
+        CREATE ROLE evaluador_tecnico LOGIN PASSWORD 'Evaluador2026!';
+    END IF;
+
+    -- 4. Rol operativo 3: Coordinador de ayudas y albergues
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'coordinador_ayuda') THEN
+        CREATE ROLE coordinador_ayuda LOGIN PASSWORD 'Coordinador2026!';
+    END IF;
+
+    -- 5. Rol operativo 4: Auditor de solo consulta
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'auditor_consulta') THEN
+        CREATE ROLE auditor_consulta LOGIN PASSWORD 'Auditor2026!';
+    END IF;
+
+    -- Permiso de conexión sobre la base de datos actual
+    EXECUTE format(
+        'GRANT CONNECT ON DATABASE %I TO admin_censo, censador_campo, evaluador_tecnico, coordinador_ayuda, auditor_consulta',
+        current_database()
+    );
+END
+$$;
+
+-- Configurar search_path automático al iniciar sesión con cada rol
+ALTER ROLE admin_censo SET search_path TO censo_sismico;
+ALTER ROLE censador_campo SET search_path TO censo_sismico;
+ALTER ROLE evaluador_tecnico SET search_path TO censo_sismico;
+ALTER ROLE coordinador_ayuda SET search_path TO censo_sismico;
+ALTER ROLE auditor_consulta SET search_path TO censo_sismico;
+
+-- Limpieza previa de permisos en el esquema para garantizar re-ejecución limpia
+REVOKE ALL ON SCHEMA censo_sismico FROM admin_censo, censador_campo, evaluador_tecnico, coordinador_ayuda, auditor_consulta;
+REVOKE ALL ON ALL TABLES IN SCHEMA censo_sismico FROM admin_censo, censador_campo, evaluador_tecnico, coordinador_ayuda, auditor_consulta;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA censo_sismico FROM admin_censo, censador_campo, evaluador_tecnico, coordinador_ayuda, auditor_consulta;
+
+-- Acceso base al esquema
+GRANT USAGE ON SCHEMA censo_sismico TO admin_censo, censador_campo, evaluador_tecnico, coordinador_ayuda, auditor_consulta;
+
+-- ----------------------------------------------------------------------------
+-- PERMISOS ROL 1: admin_censo (Administrador - acceso y operaciones totales)
+-- ----------------------------------------------------------------------------
+GRANT ALL PRIVILEGES ON SCHEMA censo_sismico TO admin_censo;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA censo_sismico TO admin_censo;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA censo_sismico TO admin_censo;
+
+-- ----------------------------------------------------------------------------
+-- PERMISOS ROL 2: censador_campo (Censo poblacional, viviendas y hogares)
+-- ----------------------------------------------------------------------------
+GRANT SELECT ON
+    departamento, municipio, sector_zona, evento_sismico,
+    condicion_vulnerabilidad, alojamiento_temporal,
+    vw_resumen_afectacion_municipio_evento,
+    vw_trazabilidad_personas_evento
+TO censador_campo;
+
+GRANT SELECT, INSERT, UPDATE ON
+    persona, persona_vulnerabilidad, predio_edificacion,
+    unidad_vivienda, habitacion, tenencia_vivienda,
+    hogar, residencia_persona_evento, desplazamiento_persona
+TO censador_campo;
+
+GRANT USAGE, SELECT ON SEQUENCE
+    persona_id_persona_seq,
+    predio_edificacion_id_predio_seq,
+    unidad_vivienda_id_vivienda_seq,
+    habitacion_id_habitacion_seq,
+    tenencia_vivienda_id_tenencia_seq,
+    hogar_id_hogar_seq,
+    residencia_persona_evento_id_residencia_seq,
+    desplazamiento_persona_id_desplazamiento_seq
+TO censador_campo;
+
+-- ----------------------------------------------------------------------------
+-- PERMISOS ROL 3: evaluador_tecnico (Reportes, dictámenes e infraestructura)
+-- ----------------------------------------------------------------------------
+GRANT SELECT ON
+    departamento, municipio, sector_zona, evento_sismico,
+    predio_edificacion, unidad_vivienda, habitacion, tipo_infraestructura,
+    vw_resumen_afectacion_municipio_evento,
+    vw_dictamen_vigente_viviendas,
+    vw_infraestructura_tramos_consecuencias,
+    vw_auditoria_cadena_reportes
+TO evaluador_tecnico;
+
+GRANT SELECT, INSERT, UPDATE ON
+    fuente_informante, reporte_dano,
+    detalle_evaluacion_vivienda, detalle_evaluacion_infraestructura,
+    consecuencia_infraestructura, evidencia_multimedia,
+    infraestructura, infraestructura_municipio, tramo_infraestructura
+TO evaluador_tecnico;
+
+GRANT USAGE, SELECT ON SEQUENCE
+    fuente_informante_id_fuente_seq,
+    reporte_dano_id_reporte_seq,
+    detalle_evaluacion_vivienda_id_eval_vivienda_seq,
+    detalle_evaluacion_infraestructura_id_eval_infra_seq,
+    consecuencia_infraestructura_id_consecuencia_seq,
+    evidencia_multimedia_id_evidencia_seq,
+    infraestructura_id_infraestructura_seq,
+    tramo_infraestructura_id_tramo_seq
+TO evaluador_tecnico;
+
+-- ----------------------------------------------------------------------------
+-- PERMISOS ROL 4: coordinador_ayuda (Albergues, necesidades e intervenciones)
+-- ----------------------------------------------------------------------------
+GRANT SELECT ON
+    departamento, municipio, sector_zona, evento_sismico,
+    persona, hogar, organizacion, infraestructura,
+    vw_resumen_afectacion_municipio_evento,
+    vw_trazabilidad_personas_evento,
+    vw_tablero_necesidades_intervenciones
+TO coordinador_ayuda;
+
+GRANT SELECT, INSERT, UPDATE ON
+    alojamiento_temporal, estadia_alojamiento, desplazamiento_persona,
+    necesidad_atencion, intervencion_accion, afectacion_municipio
+TO coordinador_ayuda;
+
+GRANT USAGE, SELECT ON SEQUENCE
+    alojamiento_temporal_id_alojamiento_seq,
+    estadia_alojamiento_id_estadia_seq,
+    desplazamiento_persona_id_desplazamiento_seq,
+    necesidad_atencion_id_necesidad_seq,
+    intervencion_accion_id_intervencion_seq
+TO coordinador_ayuda;
+
+-- ----------------------------------------------------------------------------
+-- PERMISOS ROL 5: auditor_consulta (Solo lectura ejecutiva y auditoría)
+-- ----------------------------------------------------------------------------
+GRANT SELECT ON
+    vw_resumen_afectacion_municipio_evento,
+    vw_trazabilidad_personas_evento,
+    vw_dictamen_vigente_viviendas,
+    vw_infraestructura_tramos_consecuencias,
+    vw_auditoria_cadena_reportes,
+    vw_tablero_necesidades_intervenciones,
+    auditoria_cambios
+TO auditor_consulta;
