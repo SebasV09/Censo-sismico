@@ -460,3 +460,156 @@ INSERT INTO necesidad_atencion (id_evento, id_municipio, id_hogar, id_infraestru
 INSERT INTO intervencion_accion (id_necesidad, id_organizacion, tipo_accion, fecha_inicio, fecha_fin, estado_ejecucion, resultado_detalle) VALUES
 (1, 1, 'ENTREGA_KIT_ALIMENTOS', '2026-10-23', '2026-10-23', 'COMPLETADA', 'Entregados 3 kits humanitarios en Coliseo Dosquebradas'),
 (3, 2, 'HABILITACION_PASO_ALTERNO', '2026-10-24', NULL, 'EN_EJECUCION', 'Maquinaria amarilla habilitando trocha alterna veredal');
+
+
+-- =====================================================================
+-- VISTA 1: Consolidado ejecutivo sin doble conteo por Evento y Municipio
+-- =====================================================================
+CREATE OR REPLACE VIEW vw_resumen_afectacion_municipio_evento AS
+SELECT
+    e.codigo_oficial,
+    e.nombre_evento,
+    DATE(e.fecha_hora) AS fecha_sismo,
+    m.nombre AS municipio,
+    am.intensidad_mercalli,
+    am.estado_emergencia,
+    COUNT(DISTINCT rpe.id_persona) AS total_personas_censadas,
+    COUNT(DISTINCT rpe.id_hogar) AS total_hogares_afectados,
+    COUNT(DISTINCT rpe.id_vivienda) AS total_viviendas_censadas,
+    COUNT(DISTINCT CASE WHEN ea.estado_estadia = 'ACTIVA' THEN ea.id_persona END) AS personas_en_albergues_activos
+FROM evento_sismico e
+JOIN afectacion_municipio am ON e.id_evento = am.id_evento
+JOIN municipio m ON am.id_municipio = m.id_municipio
+LEFT JOIN sector_zona sz ON sz.id_municipio = m.id_municipio
+LEFT JOIN predio_edificacion pe ON pe.id_sector = sz.id_sector
+LEFT JOIN unidad_vivienda uv ON uv.id_predio = pe.id_predio
+LEFT JOIN residencia_persona_evento rpe ON rpe.id_vivienda = uv.id_vivienda AND rpe.id_evento = e.id_evento
+LEFT JOIN estadia_alojamiento ea ON ea.id_persona = rpe.id_persona AND ea.id_evento = e.id_evento
+GROUP BY e.codigo_oficial, e.nombre_evento, DATE(e.fecha_hora), m.nombre, am.intensidad_mercalli, am.estado_emergencia;
+
+-- =====================================================================
+-- VISTA 2: Trazabilidad completa de personas
+-- =====================================================================
+CREATE OR REPLACE VIEW vw_trazabilidad_personas_evento AS
+SELECT
+    e.nombre_evento,
+    p.tipo_documento || '-' || p.numero_documento AS identificacion,
+    p.nombres || ' ' || p.apellidos AS nombre_completo,
+    m_origen.nombre AS municipio_residencia_previa,
+    pe.direccion_estandar || ' (' || uv.identificador_interno || ')' AS vivienda_previa,
+    h.codigo_ficha_hogar,
+    rpe.condicion_ocupacion,
+    dp.situacion_post_evento,
+    COALESCE(m_dest.nombre, m_origen.nombre) AS municipio_ubicacion_actual,
+    COALESCE(at.nombre, 'No aplica') AS alojamiento_temporal
+FROM residencia_persona_evento rpe
+JOIN evento_sismico e ON rpe.id_evento = e.id_evento
+JOIN persona p ON rpe.id_persona = p.id_persona
+JOIN hogar h ON rpe.id_hogar = h.id_hogar
+JOIN unidad_vivienda uv ON rpe.id_vivienda = uv.id_vivienda
+JOIN predio_edificacion pe ON uv.id_predio = pe.id_predio
+JOIN sector_zona sz ON pe.id_sector = sz.id_sector
+JOIN municipio m_origen ON sz.id_municipio = m_origen.id_municipio
+LEFT JOIN desplazamiento_persona dp ON dp.id_persona = p.id_persona AND dp.id_evento = e.id_evento
+LEFT JOIN municipio m_dest ON dp.id_municipio_destino = m_dest.id_municipio
+LEFT JOIN alojamiento_temporal at ON dp.id_alojamiento_destino = at.id_alojamiento;
+
+-- =====================================================================
+-- VISTA 3: Dictamen vigente de viviendas
+-- =====================================================================
+CREATE OR REPLACE VIEW vw_dictamen_vigente_viviendas AS
+SELECT
+    e.nombre_evento,
+    m.nombre AS municipio,
+    sz.nombre AS barrio_vereda,
+    pe.direccion_estandar,
+    uv.identificador_interno,
+    dev.nivel_dano,
+    dev.es_habitable,
+    dev.requiere_evacuacion,
+    fi.nombre_reportante AS evaluador,
+    fi.tipo_fuente,
+    rd.fecha_hora_reporte
+FROM detalle_evaluacion_vivienda dev
+JOIN reporte_dano rd ON dev.id_reporte = rd.id_reporte
+JOIN fuente_informante fi ON rd.id_fuente = fi.id_fuente
+JOIN evento_sismico e ON rd.id_evento = e.id_evento
+JOIN unidad_vivienda uv ON dev.id_vivienda = uv.id_vivienda
+JOIN predio_edificacion pe ON uv.id_predio = pe.id_predio
+JOIN sector_zona sz ON pe.id_sector = sz.id_sector
+JOIN municipio m ON sz.id_municipio = m.id_municipio
+WHERE rd.estado_validacion IN ('CONFIRMADO', 'AMPLIADO');
+
+-- =====================================================================
+-- VISTA 4: Infraestructura afectada por tramos
+-- =====================================================================
+CREATE OR REPLACE VIEW vw_infraestructura_tramos_consecuencias AS
+SELECT
+    e.nombre_evento,
+    ti.nombre AS tipo_infraestructura,
+    inf.nombre AS infraestructura,
+    m.nombre AS municipio_vinculado,
+    im.tipo_vinculo,
+    COALESCE(tr.codigo_tramo || ' - ' || tr.descripcion_tramo, 'Estructura Completa') AS tramo_afectado,
+    dei.nivel_dano,
+    dei.porcentaje_afectacion,
+    COALESCE(ci.tipo_consecuencia, 'Sin impacto comunitario reportado') AS consecuencia,
+    COALESCE(ci.poblacion_estimada_afectada, 0) AS poblacion_impactada
+FROM detalle_evaluacion_infraestructura dei
+JOIN reporte_dano rd ON dei.id_reporte = rd.id_reporte
+JOIN evento_sismico e ON rd.id_evento = e.id_evento
+JOIN infraestructura inf ON dei.id_infraestructura = inf.id_infraestructura
+JOIN tipo_infraestructura ti ON inf.id_tipo_infra = ti.id_tipo_infra
+JOIN infraestructura_municipio im ON inf.id_infraestructura = im.id_infraestructura
+JOIN municipio m ON im.id_municipio = m.id_municipio
+LEFT JOIN tramo_infraestructura tr ON dei.id_tramo = tr.id_tramo
+LEFT JOIN consecuencia_infraestructura ci ON ci.id_eval_infra = dei.id_eval_infra
+WHERE rd.estado_validacion <> 'RECTIFICADO';
+
+-- =====================================================================
+-- VISTA 5: Auditoría de cadena de reportes y rectificaciones
+-- NOTA: Revisa si tu columna es resumen_general o resumen_hallazgos
+-- =====================================================================
+CREATE OR REPLACE VIEW vw_auditoria_cadena_reportes AS
+SELECT
+    rd.id_reporte,
+    e.nombre_evento,
+    m.nombre AS municipio,
+    rd.fecha_hora_reporte,
+    fi.tipo_fuente,
+    fi.nombre_reportante,
+    rd.estado_validacion,
+    rd.id_reporte_anterior AS corrige_al_reporte_id,
+    rd_prev.resumen_general AS resumen_reporte_inicial, -- OJO AQUI
+    rd.resumen_general AS resumen_actual,               -- OJO AQUI
+    COUNT(em.id_evidencia) AS cantidad_evidencias
+FROM reporte_dano rd
+JOIN evento_sismico e ON rd.id_evento = e.id_evento
+JOIN municipio m ON rd.id_municipio = m.id_municipio
+JOIN fuente_informante fi ON rd.id_fuente = fi.id_fuente
+LEFT JOIN reporte_dano rd_prev ON rd.id_reporte_anterior = rd_prev.id_reporte
+LEFT JOIN evidencia_multimedia em ON em.id_reporte = rd.id_reporte
+GROUP BY rd.id_reporte, e.nombre_evento, m.nombre, rd.fecha_hora_reporte, fi.tipo_fuente,
+         fi.nombre_reportante, rd.estado_validacion, rd.id_reporte_anterior, rd_prev.resumen_general, rd.resumen_general;
+
+-- =====================================================================
+-- VISTA 6: Tablero de gestión (Necesidades e intervenciones)
+-- =====================================================================
+CREATE OR REPLACE VIEW vw_tablero_necesidades_intervenciones AS
+SELECT
+    e.nombre_evento,
+    m.nombre AS municipio,
+    na.id_necesidad,
+    na.categoria_necesidad,
+    na.prioridad,
+    na.estado_atencion AS estado_necesidad,
+    na.descripcion AS detalle_necesidad,
+    COALESCE(org.nombre, 'Sin entidad asignada') AS organizacion_ejecutora,
+    COALESCE(ia.tipo_accion, 'Pendiente de programar') AS accion_realizada,
+    COALESCE(ia.estado_ejecucion, 'SIN_INICIAR') AS estado_accion,
+    ia.resultado_detalle
+FROM necesidad_atencion na
+JOIN evento_sismico e ON na.id_evento = e.id_evento
+JOIN municipio m ON na.id_municipio = m.id_municipio
+LEFT JOIN intervencion_accion ia ON ia.id_necesidad = na.id_necesidad
+LEFT JOIN organizacion org ON ia.id_organizacion = org.id_organizacion;

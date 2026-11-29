@@ -1,17 +1,18 @@
 import psycopg
 from psycopg import Error
 import os
-
-# Forzar codificación UTF-8 para evitar problemas con tildes y la 'ñ' en Windows
 os.environ["PGCLIENTENCODING"] = "UTF8"
+import os
+from dotenv import load_dotenv
 
-# --- CONFIGURACIÓN DE LA BASE DE DATOS ---
+load_dotenv() 
+
 DB_CONFIG = {
-    "host": "localhost",
-    "port": "5432",
-    "dbname": "CENSO SISMICO",  # En psycopg3 el parámetro es "dbname", no "database"
-    "user": "postgres",      
-    "password": "sebas091202"
+    "host": os.getenv("DB_HOST", "localhost"),
+    "port": os.getenv("DB_PORT", "5432"),
+    "dbname": os.getenv("DB_NAME"),
+    "user": os.getenv("DB_USER"),
+    "password": os.getenv("DB_PASSWORD"),  
 }
 
 def conectar():
