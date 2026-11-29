@@ -1,47 +1,81 @@
-import psycopg
-from psycopg import Error
+import getpass
 import os
-os.environ["PGCLIENTENCODING"] = "UTF8"
+import psycopg
+from psycopg import Error, errors
 from dotenv import load_dotenv
 
-load_dotenv() 
+os.environ["PGCLIENTENCODING"] = "UTF8"
+load_dotenv()
 
-DB_CONFIG = {
-    "host": os.getenv("DB_HOST", "localhost"),
-    "port": os.getenv("DB_PORT", "5432"),
-    "dbname": os.getenv("DB_NAME"),
-    "user": os.getenv("DB_USER"),
-    "password": os.getenv("DB_PASSWORD"),  
+VISTAS_CONSOLA = {
+    "1": ("Resumen por Evento y Municipio", "vw_resumen_afectacion_municipio_evento"),
+    "2": ("Trazabilidad de Personas", "vw_trazabilidad_personas_evento"),
+    "3": ("Dictamen Vigente de Viviendas", "vw_dictamen_vigente_viviendas"),
+    "4": ("Infraestructura y Tramos", "vw_infraestructura_tramos_consecuencias"),
+    "5": ("Auditoría Cadena de Reportes", "vw_auditoria_cadena_reportes"),
+    "6": ("Tablero de Necesidades e Intervenciones", "vw_tablero_necesidades_intervenciones"),
+    "7": ("Bitácora Automática (auditoria_cambios)", "auditoria_cambios"),
 }
 
-def conectar():
-    """Establece la conexión y configura el search_path"""
+
+def iniciar_sesion():
+    """Autentica directamente contra PostgreSQL usando el rol elegido."""
+    print("\n=== INICIO DE SESIÓN - CENSO SÍSMICO (TERMINAL) ===")
+    print("Roles: admin_censo | censador_campo | evaluador_tecnico | coordinador_ayuda | auditor_consulta")
+    usuario = input("Usuario PostgreSQL: ").strip()
+    clave = getpass.getpass("Contraseña: ")
+
     try:
-        # 1. Conectar
-        conn = psycopg.connect(**DB_CONFIG)
-        
-        # 2. Configurar el esquema (search_path) de forma segura
+        conn = psycopg.connect(
+            host=os.getenv("DB_HOST", "localhost"),
+            port=os.getenv("DB_PORT", "5432"),
+            dbname=os.getenv("DB_NAME"),
+            user=usuario,
+            password=clave,
+        )
         with conn.cursor() as cur:
             cur.execute("SET search_path TO censo_sismico;")
-        conn.commit() # Guardamos el cambio del search_path
-        return conn
+        conn.commit()
+        print(f"[OK] Conectado a PostgreSQL como: {usuario}")
+        return conn, usuario
     except Error as e:
-        print(f"\nError de conexión: {e}")
-        return None
+        print(f"[ERROR] No se pudo iniciar sesión: {e}")
+        return None, None
 
-def registrar_persona(conn):
-    print("\n--- REGISTRAR PERSONA EN CENSO ---")
+
+def manejar_error_pg(conn, usuario, e, accion):
+    """Distingue entre bloqueo RBAC, bloqueo por Trigger e integridad referencial."""
+    conn.rollback()
+    if isinstance(e, errors.InsufficientPrivilege):
+        print(f"[PERMISO DENEGADO - RBAC] El rol '{usuario}' no tiene privilegios para {accion}.")
+    elif isinstance(e, errors.RaiseException):
+        detalle = e.diag.message_primary if getattr(e, "diag", None) else str(e)
+        print(f"[BLOQUEO DE TRIGGER EN BD] {detalle}")
+    elif isinstance(e, errors.ForeignKeyViolation):
+        detalle = e.diag.message_detail if getattr(e, "diag", None) else str(e)
+        print(
+            f"[TRIGGER SUPERADO - INTEGRIDAD REFERENCIAL] '{usuario}' está autorizado para borrar, "
+            f"pero el registro tiene datos hijos asociados.\nDetalle: {detalle}"
+        )
+    else:
+        print(f"[ERROR POSTGRESQL] {e}")
+
+
+def registrar_persona(conn, usuario):
+    print("\n--- REGISTRAR / ACTUALIZAR PERSONA EN CENSO ---")
     tipo_doc = input("Tipo documento (CC/TI/CE/PPT/RC): ").strip().upper()
     num_doc = input("Número de documento: ").strip()
     nombres = input("Nombres: ").strip()
     apellidos = input("Apellidos: ").strip()
     fecha_nac = input("Fecha nacimiento (YYYY-MM-DD): ").strip()
     sexo = input("Sexo (MASCULINO/FEMENINO): ").strip().upper()
-    tel = input("Teléfono: ").strip()
-    
-  
+    tel = input("Teléfono (Enter si no tiene): ").strip() or None
+
     sql = """
-        INSERT INTO persona (tipo_documento, numero_documento, nombres, apellidos, fecha_nacimiento, sexo, telefono_contacto)
+        INSERT INTO persona (
+            tipo_documento, numero_documento, nombres, apellidos,
+            fecha_nacimiento, sexo, telefono_contacto
+        )
         VALUES (%s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (tipo_documento, numero_documento)
         DO UPDATE SET telefono_contacto = EXCLUDED.telefono_contacto
@@ -51,117 +85,201 @@ def registrar_persona(conn):
         with conn.cursor() as cur:
             cur.execute(sql, (tipo_doc, num_doc, nombres, apellidos, fecha_nac, sexo, tel))
             id_p = cur.fetchone()[0]
-            conn.commit()
-            print(f"[OK] Persona registrada/actualizada sin duplicidad. ID asignado: {id_p}")
+        conn.commit()
+        print(f"[OK] Persona registrada/actualizada sin duplicidad. ID asignado: {id_p}")
     except Error as e:
-        conn.rollback()
-        print(f"[ERROR] No se pudo registrar: {e}")
+        manejar_error_pg(conn, usuario, e, "registrar o actualizar personas")
 
-def registrar_reporte_rectificacion(conn):
+
+def registrar_reporte_rectificacion(conn, usuario):
     print("\n--- REGISTRAR REPORTE O RECTIFICACIÓN TÉCNICA ---")
-    id_evento = int(input("ID Evento Sísmico (ej. 2): "))
-    id_muni = int(input("ID Municipio (ej. 1 Pereira, 2 Dosquebradas): "))
-    id_fuente = int(input("ID Fuente Informante (ej. 1 Ciudadano, 2 Ingeniero): "))
-    prev_txt = input("¿Corrige un reporte previo? Ingrese ID anterior (o Enter si es nuevo): ").strip()
-    id_prev = int(prev_txt) if prev_txt else None
+    try:
+        id_evento = int(input("ID Evento Sísmico (ej. 2): "))
+        id_muni = int(input("ID Municipio (ej. 1 Pereira, 2 Dosquebradas): "))
+        id_fuente = int(input("ID Fuente Informante (ej. 1 Ciudadano, 2 Ingeniero): "))
+        prev_txt = input("¿Corrige un reporte previo? Ingrese ID anterior (o Enter si es nuevo): ").strip()
+        id_prev = int(prev_txt) if prev_txt else None
+    except ValueError:
+        print("[ERROR] Los IDs deben ser valores numéricos.")
+        return
+
     canal = input("Canal (LLAMADA_123 / APP_MOVIL / ACTA_TECNICA): ").strip().upper()
     estado = input("Estado (PENDIENTE_VERIFICACION / CONFIRMADO / AMPLIADO): ").strip().upper()
-    resumen = input("Resumen de hallazgos: ").strip()
-    
+    resumen = input("Resumen general de hallazgos: ").strip()
+
+    # El Trigger 2 (trg_rectificar_reporte_anterior) marca el reporte previo como RECTIFICADO
+    sql = """
+        INSERT INTO reporte_dano (
+            id_evento, id_municipio, id_fuente, id_reporte_anterior,
+            canal_recepcion, estado_validacion, resumen_general
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        RETURNING id_reporte;
+    """
     try:
         with conn.cursor() as cur:
-            if id_prev:
-                cur.execute("UPDATE reporte_dano SET estado_validacion = 'RECTIFICADO' WHERE id_reporte = %s;", (id_prev,))
-            
-           
-            sql = """
-                INSERT INTO reporte_dano (id_evento, id_municipio, id_fuente, id_reporte_anterior, canal_recepcion, estado_validacion, resumen_general)
-                VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id_reporte;
-            """
             cur.execute(sql, (id_evento, id_muni, id_fuente, id_prev, canal, estado, resumen))
             nuevo_id = cur.fetchone()[0]
-            conn.commit()
-            print(f"[OK] Reporte #{nuevo_id} guardado con trazabilidad intacta.")
+        conn.commit()
+        nota_trigger = f" (Trigger 2 rectificó automáticamente el reporte #{id_prev})" if id_prev else ""
+        print(f"[OK] Reporte #{nuevo_id} guardado con trazabilidad intacta{nota_trigger}.")
     except Error as e:
-        conn.rollback()
-        print(f"[ERROR] Transacción revertida: {e}")
+        manejar_error_pg(conn, usuario, e, "registrar reportes de daño")
 
-def actualizar_estado_necesidad(conn):
+
+def actualizar_estado_necesidad(conn, usuario):
     print("\n--- ACTUALIZAR ESTADO DE NECESIDAD DE ATENCIÓN ---")
-    id_nec = int(input("ID de la Necesidad: "))
+    try:
+        id_nec = int(input("ID de la Necesidad: "))
+    except ValueError:
+        print("[ERROR] El ID debe ser numérico.")
+        return
+
     nuevo_estado = input("Nuevo estado (PENDIENTE / EN_PROCESO / ATENDIDA): ").strip().upper()
     try:
         with conn.cursor() as cur:
-            cur.execute("UPDATE necesidad_atencion SET estado_atencion = %s WHERE id_necesidad = %s;", (nuevo_estado, id_nec))
+            cur.execute(
+                "UPDATE necesidad_atencion SET estado_atencion = %s WHERE id_necesidad = %s;",
+                (nuevo_estado, id_nec),
+            )
             if cur.rowcount == 0:
-                print("[AVISO] No existe esa necesidad.")
+                print(f"[AVISO] No existe una necesidad con ID #{id_nec}.")
             else:
                 conn.commit()
-                print("[OK] Estado actualizado correctamente.")
+                print(f"[OK] Necesidad #{id_nec} actualizada a '{nuevo_estado}'.")
     except Error as e:
-        conn.rollback()
-        print(f"[ERROR] {e}")
+        manejar_error_pg(conn, usuario, e, "actualizar necesidades de atención")
 
-def probar_bloqueo_borrado(conn):
-    print("\n--- DEMOSTRACIÓN DE AUDITORÍA (INTENTO DE BORRADO FÍSICO) ---")
-    id_rep = int(input("Ingrese ID de reporte que intenta borrar: "))
+
+def registrar_estadia_albergue(conn, usuario):
+    print("\n--- REGISTRAR ESTADÍA EN ALOJAMIENTO (PRUEBA TRIGGER 4: AFORO / DOBLE ESTADÍA) ---")
+    try:
+        id_evento = int(input("ID Evento (ej. 2): "))
+        id_persona = int(input("ID Persona (ej. 1 ya está activa, 4 libre): "))
+        id_aloj = int(input("ID Alojamiento (ej. 1): "))
+    except ValueError:
+        print("[ERROR] Los IDs deben ser numéricos.")
+        return
+
+    fecha_ing = input("Fecha ingreso (YYYY-MM-DD, ej. 2026-10-25): ").strip()
+    estado = input("Estado estadía (ACTIVA / FINALIZADA): ").strip().upper()
+
+    sql = """
+        INSERT INTO estadia_alojamiento (
+            id_evento, id_persona, id_alojamiento, fecha_ingreso, estado_estadia
+        )
+        VALUES (%s, %s, %s, %s, %s)
+        RETURNING id_estadia;
+    """
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, (id_evento, id_persona, id_aloj, fecha_ing, estado))
+            id_est = cur.fetchone()[0]
+        conn.commit()
+        print(f"[OK] Estadía #{id_est} registrada correctamente.")
+    except Error as e:
+        manejar_error_pg(conn, usuario, e, "registrar estadías en alojamientos")
+
+
+def consultar_vistas(conn, usuario):
+    print("\n--- CONSULTAR VISTAS EJECUTIVAS Y BITÁCORA ---")
+    for clave, (titulo, _) in VISTAS_CONSOLA.items():
+        print(f"  {clave}. {titulo}")
+    sel = input("Seleccione vista (1-7): ").strip()
+
+    if sel not in VISTAS_CONSOLA:
+        print("[AVISO] Selección inválida.")
+        return
+
+    titulo, objeto_sql = VISTAS_CONSOLA[sel]
+    orden = " ORDER BY id_auditoria DESC LIMIT 15" if sel == "7" else ""
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT * FROM {objeto_sql}{orden};")
+            columnas = [desc.name for desc in cur.description]
+            filas = cur.fetchall()
+
+        print(f"\n>>> {titulo} ({len(filas)} registros) <<<")
+        if not filas:
+            print("No hay registros disponibles.")
+            return
+
+        print(" | ".join(columnas))
+        print("-" * 90)
+        for fila in filas:
+            print(" | ".join(str(val) if val is not None else "NULL" for val in fila))
+    except Error as e:
+        manejar_error_pg(conn, usuario, e, f"consultar '{objeto_sql}'")
+
+
+def probar_borrado_reporte(conn, usuario):
+    print("\n--- PRUEBA DE BORRADO FÍSICO EN reporte_dano (RBAC / TRIGGER 1 / ADMIN) ---")
+    print("Nota: admin_censo está exento del Trigger 1; los demás roles son bloqueados.")
+    try:
+        id_rep = int(input("Ingrese ID de reporte a eliminar (ej. 4 si creaste uno nuevo): "))
+    except ValueError:
+        print("[ERROR] El ID debe ser numérico.")
+        return
+
     try:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM reporte_dano WHERE id_reporte = %s;", (id_rep,))
-            conn.commit()
-            print("[ALERTA] El registro fue borrado. (El trigger no está funcionando o no existe).")
-    except Error as e:
-        conn.rollback()
-        print(f"[PROTECCIÓN ACTIVA] La base de datos bloqueó el borrado:\n{e}")
+            eliminados = cur.rowcount
+        conn.commit()
 
-def consultar_vista_resumen(conn):
-    print("\n--- RESUMEN EJECUTIVO POR EVENTO Y MUNICIPIO (SIN DOBLE CONTEO) ---")
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT * FROM vw_resumen_afectacion_municipio_evento;")
-            filas = cur.fetchall()
-            
-        if not filas:
-            print("No hay datos en la vista.")
-            return
-            
-        for f in filas:
-            # Asegúrate de que los índices (f[1], f[2], etc.) coincidan con las columnas de tu vista
-            print(f"Evento: {f[1]} ({f[2]}) | Municipio: {f[3]} | Mercalli: {f[4]} | Personas: {f[6]} | Hogares: {f[7]}") 
+        if eliminados == 0:
+            print(f"[AVISO] No existe ningún reporte con ID #{id_rep}.")
+        else:
+            print(
+                f"[OK - ADMIN] Reporte #{id_rep} eliminado físicamente por '{usuario}' "
+                "y registrado en auditoria_cambios."
+            )
     except Error as e:
-        print(f"[ERROR] Al consultar la vista: {e}")
+        manejar_error_pg(conn, usuario, e, "eliminar físicamente reportes de daño")
+
 
 def menu():
-    conn = conectar()
+    conn, usuario = iniciar_sesion()
     if not conn:
-        return # Si falla la conexión, no abre el menú
+        return
 
     while True:
-        print("\n================ SISTEMA CENSO SÍSMICO UTP ================")
-        print("1. Registrar / Actualizar Persona (Sin duplicidad)")
-        print("2. Registrar Reporte o Rectificación Técnica")
-        print("3. Actualizar Estado de Necesidad de Atención")
-        print("4. Consultar Vista Consolidada por Municipio y Evento")
-        print("5. Probar Trigger de No-Borrado (Auditoría)")
+        print(f"\n================ CENSO SÍSMICO [{usuario}] ================")
+        print("1. Registrar / Actualizar Persona (Censador / Admin)")
+        print("2. Registrar Reporte o Rectificación Técnica (Evaluador / Admin)")
+        print("3. Actualizar Estado de Necesidad de Atención (Coordinador / Admin)")
+        print("4. Registrar Estadía en Albergue - Trigger 4 (Coordinador / Admin)")
+        print("5. Consultar Vistas Ejecutivas y Bitácora (1 a 7)")
+        print("6. Probar Borrado Físico en reporte_dano (Excepción Admin / Trigger 1)")
+        print("7. Cambiar de rol / usuario")
         print("0. Salir")
         op = input("Seleccione una opción: ").strip()
-        
+
         if op == "1":
-            registrar_persona(conn)
+            registrar_persona(conn, usuario)
         elif op == "2":
-            registrar_reporte_rectificacion(conn)
+            registrar_reporte_rectificacion(conn, usuario)
         elif op == "3":
-            actualizar_estado_necesidad(conn)
+            actualizar_estado_necesidad(conn, usuario)
         elif op == "4":
-            consultar_vista_resumen(conn)
+            registrar_estadia_albergue(conn, usuario)
         elif op == "5":
-            probar_bloqueo_borrado(conn)
+            consultar_vistas(conn, usuario)
+        elif op == "6":
+            probar_borrado_reporte(conn, usuario)
+        elif op == "7":
+            conn.close()
+            conn, usuario = iniciar_sesion()
+            if not conn:
+                break
         elif op == "0":
             conn.close()
             print("Conexión cerrada. ¡Hasta luego!")
             break
         else:
             print("Opción inválida.")
+
 
 if __name__ == "__main__":
     menu()

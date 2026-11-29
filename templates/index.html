@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Panel - Censo Sísmico</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+
+<nav class="navbar navbar-dark bg-dark px-4 mb-4">
+    <span class="navbar-brand fw-semibold">Sistema Censo Sísmico — PostgreSQL RBAC</span>
+    <div class="d-flex align-items-center gap-3 text-white">
+        <span>Rol activo: <span class="badge bg-info text-dark fs-6">{{ usuario }}</span></span>
+        <a href="{{ url_for('logout') }}" class="btn btn-sm btn-outline-light">Cambiar de rol</a>
+    </div>
+</nav>
+
+<div class="container-fluid px-4 pb-5">
+
+    <!-- Mensajes de éxito, permiso denegado o bloqueo por Trigger -->
+    {% with mensajes = get_flashed_messages(with_categories=true) %}
+      {% for cat, txt in mensajes %}
+        <div class="alert alert-{{ cat }} alert-dismissible fade show" role="alert">
+            {{ txt }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>
+      {% endfor %}
+    {% endwith %}
+
+    <!-- SECCIÓN 1: OPERACIONES (Formularios en pestañas) -->
+    <div class="card shadow-sm mb-4">
+        <div class="card-header bg-white">
+            <ul class="nav nav-tabs card-header-tabs" role="tablist">
+                <li class="nav-item">
+                    <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tab-persona" type="button">
+                        1. Persona (Censador)
+                    </button>
+                </li>
+                <li class="nav-item">
+                    <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-reporte" type="button">
+                        2. Reporte / Rectificación (Evaluador)
+                    </button>
+                </li>
+                <li class="nav-item">
+                    <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-necesidad" type="button">
+                        3. Necesidad (Coordinador)
+                    </button>
+                </li>
+                <li class="nav-item">
+                    <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-estadia" type="button">
+                        4. Albergue / Trigger Aforo (Coordinador)
+                    </button>
+                </li>
+                <li class="nav-item">
+                    <button class="nav-link text-danger" data-bs-toggle="tab" data-bs-target="#tab-borrado" type="button">
+                        5. Probar Trigger No-Borrado
+                    </button>
+                </li>
+            </ul>
+        </div>
+
+        <div class="card-body tab-content">
+            <!-- Tab 1: Persona -->
+            <div class="tab-pane fade show active" id="tab-persona">
+                <form action="{{ url_for('registrar_persona') }}" method="POST" class="row g-2">
+                    <div class="col-md-1">
+                        <label class="form-label small">Tipo</label>
+                        <select name="tipo_doc" class="form-select form-select-sm">
+                            <option>CC</option><option>TI</option><option>CE</option><option>PPT</option><option>RC</option>
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small">Documento</label>
+                        <input type="text" name="num_doc" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small">Nombres</label>
+                        <input type="text" name="nombres" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small">Apellidos</label>
+                        <input type="text" name="apellidos" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small">Fecha Nac.</label>
+                        <input type="date" name="fecha_nac" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-1">
+                        <label class="form-label small">Sexo</label>
+                        <select name="sexo" class="form-select form-select-sm">
+                            <option>MASCULINO</option><option>FEMENINO</option>
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small">Teléfono</label>
+                        <input type="text" name="tel" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-12 mt-3">
+                        <button type="submit" class="btn btn-success btn-sm">Guardar / Actualizar Persona</button>
+                    </div>
+                </form>
+            </div>
+
+            <!-- Tab 2: Reporte / Rectificación -->
+            <div class="tab-pane fade" id="tab-reporte">
+                <form action="{{ url_for('registrar_reporte') }}" method="POST" class="row g-2">
+                    <div class="col-md-1">
+                        <label class="form-label small">ID Evento</label>
+                        <input type="number" name="id_evento" value="2" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-1">
+                        <label class="form-label small">ID Muni</label>
+                        <input type="number" name="id_municipio" value="1" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-1">
+                        <label class="form-label small">ID Fuente</label>
+                        <input type="number" name="id_fuente" value="2" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small">ID Reporte Anterior (opcional)</label>
+                        <input type="number" name="id_reporte_anterior" placeholder="Vacío si es nuevo" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small">Canal</label>
+                        <select name="canal" class="form-select form-select-sm">
+                            <option>ACTA_TECNICA</option><option>LLAMADA_123</option><option>APP_MOVIL</option>
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small">Estado</label>
+                        <select name="estado" class="form-select form-select-sm">
+                            <option>CONFIRMADO</option><option>PENDIENTE_VERIFICACION</option><option>AMPLIADO</option>
+                        </select>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small">Resumen general</label>
+                        <input type="text" name="resumen" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-12 mt-3">
+                        <button type="submit" class="btn btn-primary btn-sm">Registrar Reporte (Dispara Trigger 2 si corrige uno previo)</button>
+                    </div>
+                </form>
+            </div>
+
+            <!-- Tab 3: Necesidad -->
+            <div class="tab-pane fade" id="tab-necesidad">
+                <form action="{{ url_for('actualizar_necesidad') }}" method="POST" class="row g-2 align-items-end">
+                    <div class="col-md-2">
+                        <label class="form-label small">ID Necesidad</label>
+                        <input type="number" name="id_necesidad" value="2" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small">Nuevo Estado</label>
+                        <select name="estado_atencion" class="form-select form-select-sm">
+                            <option>PENDIENTE</option><option>EN_PROCESO</option><option>ATENDIDA</option>
+                        </select>
+                    </div>
+                    <div class="col-md-3">
+                        <button type="submit" class="btn btn-warning btn-sm">Actualizar Estado</button>
+                    </div>
+                </form>
+            </div>
+
+            <!-- Tab 4: Estadía Albergue -->
+            <div class="tab-pane fade" id="tab-estadia">
+                <form action="{{ url_for('registrar_estadia') }}" method="POST" class="row g-2 align-items-end">
+                    <div class="col-md-2">
+                        <label class="form-label small">ID Evento</label>
+                        <input type="number" name="id_evento" value="2" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small">ID Persona</label>
+                        <input type="number" name="id_persona" value="1" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small">ID Alojamiento</label>
+                        <input type="number" name="id_alojamiento" value="1" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small">Fecha Ingreso</label>
+                        <input type="date" name="fecha_ingreso" value="2026-10-25" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small">Estado</label>
+                        <select name="estado_estadia" class="form-select form-select-sm">
+                            <option>ACTIVA</option><option>FINALIZADA</option>
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <button type="submit" class="btn btn-info btn-sm w-100">Registrar Estadía</button>
+                    </div>
+                    <div class="col-12">
+                        <small class="text-muted">Tip de prueba: la persona #1 ya tiene estadía ACTIVA en el evento #2; intentar registrarla de nuevo dispara el Trigger 4.</small>
+                    </div>
+                </form>
+            </div>
+
+            <!-- Tab 5: Probar Trigger No-Borrado -->
+            <div class="tab-pane fade" id="tab-borrado">
+                <form action="{{ url_for('probar_borrado') }}" method="POST" class="row g-2 align-items-end">
+                    <div class="col-md-3">
+                        <label class="form-label small">ID Reporte a intentar eliminar</label>
+                        <input type="number" name="id_reporte" value="3" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-4">
+                        <button type="submit" class="btn btn-danger btn-sm">Ejecutar DELETE en reporte_dano</button>
+                    </div>
+                    <div class="col-12">
+                        <small class="text-muted">Con <code>admin_censo</code> verás el bloqueo del <strong>Trigger 1</strong>; con otros roles verás el bloqueo de <strong>RBAC</strong> antes de llegar al trigger.</small>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- SECCIÓN 2: CONSULTA DE LAS 6 VISTAS Y BITÁCORA -->
+    <div class="card shadow-sm">
+        <div class="card-header bg-dark text-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <span class="fw-semibold">{{ titulo_vista }}</span>
+            <div class="btn-group btn-group-sm flex-wrap">
+                {% for key, (label, _) in vistas.items() %}
+                    <a href="{{ url_for('index', vista=key) }}"
+                       class="btn {% if vista_actual == key %}btn-primary{% else %}btn-outline-light{% endif %}">
+                        {{ label }}
+                    </a>
+                {% endfor %}
+            </div>
+        </div>
+
+        <div class="card-body">
+            {% if error_vista %}
+                <div class="alert alert-danger mb-0">{{ error_vista }}</div>
+            {% elif not filas %}
+                <p class="text-muted mb-0">La consulta no devolvió registros todavía.</p>
+            {% else %}
+                <div class="table-responsive">
+                    <table class="table table-sm table-striped table-hover align-middle mb-0">
+                        <thead class="table-secondary">
+                            <tr>
+                                {% for col in columnas %}
+                                    <th>{{ col }}</th>
+                                {% endfor %}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for fila in filas %}
+                                <tr>
+                                    {% for val in fila %}
+                                        <td class="small">{{ val if val is not none else '—' }}</td>
+                                    {% endfor %}
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endif %}
+        </div>
+    </div>
+
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
