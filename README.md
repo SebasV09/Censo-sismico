@@ -103,7 +103,7 @@ censo-sismico-postgresql/
 Clona el repositorio, crea un entorno virtual e instala las dependencias necesarias:
 
 ```bash
-git clone https://https://github.com/SebasV09/Censo-sismico
+git clone git clone (https://github.com/SebasV09/Censo-sismico.git)
 cd censo-sismico-postgresql
 
 python -m venv venv

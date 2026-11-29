@@ -266,13 +266,20 @@ def probar_borrado():
         with conectar_bd() as conn:
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM reporte_dano WHERE id_reporte = %s;", (id_rep,))
+                eliminados = cur.rowcount
             conn.commit()
-        flash("[ALERTA] El registro se borró; revisa si el trigger está activo.", "danger")
+
+        if eliminados == 0:
+            flash(f"No existe el reporte #{id_rep}.", "warning")
+        else:
+            flash(
+                f"[OK - ADMIN] Reporte #{id_rep} eliminado físicamente por '{session['db_user']}' y registrado en auditoria_cambios.",
+                "success",
+            )
     except Error as e:
         manejar_error_pg(e, "eliminar físicamente reportes de daño")
 
     return redirect(url_for("index", vista="cadena_reportes"))
-
 
 if __name__ == "__main__":
     app.run(debug=True)
