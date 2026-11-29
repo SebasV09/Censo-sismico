@@ -62,7 +62,7 @@ El sistema implementa 5 roles con inicio de sesión (`LOGIN`) bajo el principio 
 
 | Usuario / Rol | Contraseña (Entorno Local) | Permisos Asignados |
 | :--- | :--- | :--- |
-| **`admin_censo`** | `AdminCenso2026!` | Control total sobre el esquema, tablas, vistas y secuencias. Exento del bloqueo de borrado físico. |
+| **`admin_censo`** | `AdminCenso2026!` | Control total sobre el esquema, tablas, vistas y secuencias. Estando exento del bloqueo de borrado físico. |
 | **`censador_campo`** | `Censador2026!` | `SELECT/INSERT/UPDATE` en personas, vulnerabilidades, predios, viviendas, hogares y desplazamientos. |
 | **`evaluador_tecnico`** | `Evaluador2026!` | `SELECT/INSERT/UPDATE` en reportes de daño, dictámenes de vivienda/infraestructura y evidencias. |
 | **`coordinador_ayuda`** | `Coordinador2026!` | `SELECT/INSERT/UPDATE` en alojamientos temporales, estadías, necesidades e intervenciones. |
@@ -103,7 +103,7 @@ censo-sismico-postgresql/
 Clona el repositorio, crea un entorno virtual e instala las dependencias necesarias:
 
 ```bash
-git clone https://github.com/tu-usuario/censo-sismico-postgresql.git
+git clone https://https://github.com/SebasV09/Censo-sismico
 cd censo-sismico-postgresql
 
 python -m venv venv
