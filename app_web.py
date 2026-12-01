@@ -78,7 +78,7 @@ def login():
 @app.route("/logout")
 def logout():
     session.clear()
-    flash("Sesión cerrada. Puedes ingresar con otro rol para probar permisos.", "info")
+    flash("Sesión cerrada.", "info")
     return redirect(url_for("login"))
 
 
