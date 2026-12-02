@@ -1,7 +1,7 @@
 import os
 from flask import Flask, render_template, request, redirect, url_for, session, flash
 import psycopg
-from psycopg import Error, errors
+from psycopg import Error, errors, sql
 from dotenv import load_dotenv
 
 os.environ["PGCLIENTENCODING"] = "UTF8"
@@ -280,6 +280,69 @@ def probar_borrado():
         manejar_error_pg(e, "eliminar físicamente reportes de daño")
 
     return redirect(url_for("index", vista="cadena_reportes"))
+
+@app.route("/admin/tablas")
+def admin_tablas():
+    if "db_user" not in session:
+        return redirect(url_for("login"))
+
+    tabla_sel = request.args.get("tabla", "").strip()
+    tablas, columnas, filas = [], [], []
+    total_registros = 0
+
+    try:
+        with conectar_bd() as conn:
+            with conn.cursor() as cur:
+                # 1. Validar directamente en PostgreSQL que el usuario sea admin_censo
+                cur.execute("SELECT pg_has_role(CURRENT_USER, 'admin_censo', 'member');")
+                es_admin = cur.fetchone()[0]
+                if not es_admin:
+                    flash(
+                        f"[ACCESO RESTRINGIDO] El rol '{session['db_user']}' no tiene perfil de administrador.",
+                        "danger",
+                    )
+                    return redirect(url_for("index"))
+
+                # 2. Obtener todas las tablas físicas del esquema desde el catálogo de PostgreSQL
+                cur.execute("""
+                    SELECT table_name
+                    FROM information_schema.tables
+                    WHERE table_schema = 'censo_sismico'
+                      AND table_type = 'BASE TABLE'
+                    ORDER BY table_name;
+                """)
+                tablas = [r[0] for r in cur.fetchall()]
+
+                if not tablas:
+                    flash("No se encontraron tablas en el esquema censo_sismico.", "warning")
+                    return redirect(url_for("index"))
+
+                # Lista blanca: si no eligió tabla o escribió una inválida, toma la primera
+                if tabla_sel not in tablas:
+                    tabla_sel = tablas[0]
+
+                # 3. Consultar contenido de la tabla seleccionada usando sql.Identifier (anti-SQLi)
+                query = sql.SQL("SELECT * FROM {} ORDER BY 1 DESC LIMIT 100;").format(
+                    sql.Identifier(tabla_sel)
+                )
+                cur.execute(query)
+                columnas = [desc.name for desc in cur.description]
+                filas = cur.fetchall()
+                total_registros = len(filas)
+
+    except Error as e:
+        manejar_error_pg(e, "explorar tablas del esquema")
+        return redirect(url_for("index"))
+
+    return render_template(
+        "admin_tablas.html",
+        usuario=session["db_user"],
+        tablas=tablas,
+        tabla_actual=tabla_sel,
+        columnas=columnas,
+        filas=filas,
+        total_registros=total_registros,
+    )
 
 if __name__ == "__main__":
     app.run(debug=True)

@@ -11,10 +11,16 @@
 <nav class="navbar navbar-dark bg-dark px-4 mb-4">
     <span class="navbar-brand fw-semibold">Sistema Censo Sísmico</span>
     <div class="d-flex align-items-center gap-3 text-white">
+        {% if usuario == 'admin_censo' %}
+            <a href="{{ url_for('admin_tablas') }}" class="btn btn-sm btn-warning fw-semibold">
+                Explorador (Todas las Tablas)
+            </a>
+        {% endif %}
         <span>Rol activo: <span class="badge bg-info text-dark fs-6">{{ usuario }}</span></span>
         <a href="{{ url_for('logout') }}" class="btn btn-sm btn-outline-light">Cerrar Sesión</a>
     </div>
 </nav>
+
 
 <div class="container-fluid px-4 pb-5">
 
